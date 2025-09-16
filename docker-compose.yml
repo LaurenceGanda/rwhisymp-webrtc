@@ -1,0 +1,88 @@
+version: '3.8'
+
+services:
+  # Whisper Backend Service
+  whisper-backend:
+    build:
+      context: ./rwhisymp-backend
+      dockerfile: Dockerfile
+    container_name: whisper-backend
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    environment:
+      - PYTHONUNBUFFERED=1
+      - DEVICE=cuda  # Change to 'cpu' if no CUDA
+    volumes:
+      - ./temp:/tmp  # For temporary audio files
+    networks:
+      - whisper-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s  # Allow time for Whisper model loading
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    # Uncomment the next 4 lines if you don't have NVIDIA GPU
+    # deploy:
+    #   resources:
+    #     limits:
+    #       cpus: '2.0'
+
+  # React Frontend Service  
+  whisper-frontend:
+    build:
+      context: ./rwhisymp-frontend
+      dockerfile: Dockerfile
+    container_name: whisper-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"     # Main access point
+      - "8080:80"   # Alternative port for development
+    depends_on:
+      whisper-backend:
+        condition: service_healthy
+    networks:
+      - whisper-network
+    environment:
+      - VITE_BACKEND_URL=http://whisper-backend:5000
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Optional: NGINX reverse proxy for production
+  nginx-proxy:
+    image: nginx:alpine
+    container_name: whisper-proxy
+    restart: unless-stopped
+    ports:
+      - "443:443"    # HTTPS (requires SSL certificates)
+    volumes:
+      - ./nginx-proxy.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro  # SSL certificates directory
+    depends_on:
+      - whisper-frontend
+      - whisper-backend
+    networks:
+      - whisper-network
+    profiles:
+      - production  # Only run with: docker-compose --profile production up
+
+networks:
+  whisper-network:
+    driver: bridge
+    name: whisper-network
+
+volumes:
+  temp:
+    driver: local

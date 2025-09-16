@@ -1,0 +1,111 @@
+version: '3.8'
+
+services:
+  # Whisper Backend Service - Vast.ai Optimized
+  whisper-backend:
+    build:
+      context: ./rwhisymp-backend
+      dockerfile: Dockerfile
+    container_name: whisper-backend
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:5000:5000"  # Bind to all interfaces for external access
+    environment:
+      - PYTHONUNBUFFERED=1
+      - DEVICE=cuda
+      - CUDA_VISIBLE_DEVICES=0  # Use first GPU
+      - MODEL_CACHE_DIR=/models  # Cache models for faster startup
+    volumes:
+      - ./temp:/tmp
+      - ./models:/models  # Persistent model cache
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw  # X11 forwarding if needed
+    networks:
+      - whisper-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/"] 
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s  # More time for model download on first run
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+        limits:
+          memory: 8G  # Adjust based on your Vast.ai instance
+
+  # React Frontend Service - Cloud Optimized
+  whisper-frontend:
+    build:
+      context: ./rwhisymp-frontend
+      dockerfile: Dockerfile.vastai  # Vast.ai specific frontend
+      args:
+        - VITE_BACKEND_URL=http://0.0.0.0:5000  # External access
+    container_name: whisper-frontend
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:80:80"      # Main HTTP access
+      - "0.0.0.0:8080:80"    # Alternative port
+      - "0.0.0.0:3000:80"    # Common development port
+    depends_on:
+      whisper-backend:
+        condition: service_healthy
+    networks:
+      - whisper-network
+    environment:
+      - NODE_ENV=production
+      - VITE_BACKEND_URL=http://localhost:5000  # Will be overridden by nginx config
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # Optional: Jupyter Notebook for model experimentation
+  jupyter:
+    image: pytorch/pytorch:2.0.1-cuda11.7-cudnn8-devel
+    container_name: whisper-jupyter
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:8888:8888"
+    environment:
+      - JUPYTER_ENABLE_LAB=yes
+      - JUPYTER_TOKEN=whisper-vastai  # Change this password!
+    volumes:
+      - ./notebooks:/workspace/notebooks
+      - ./models:/workspace/models
+      - ./temp:/workspace/temp
+    working_dir: /workspace
+    command: >
+      bash -c "
+        pip install jupyter jupyterlab whisper torch torchaudio &&
+        jupyter lab --ip=0.0.0.0 --port=8888 --no-browser --allow-root
+      "
+    networks:
+      - whisper-network
+    profiles:
+      - jupyter  # Only run with: docker-compose --profile jupyter up
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+networks:
+  whisper-network:
+    driver: bridge
+    name: whisper-network
+
+volumes:
+  models:
+    driver: local
+  temp:
+    driver: local
+  notebooks:
+    driver: local
